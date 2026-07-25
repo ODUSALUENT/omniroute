@@ -3,28 +3,62 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-// The topology used to colour nodes only from live/recent traffic, so between requests
-// (and right after a restart) the map went blank even though connections were healthy.
-// These guard the connection-health base layer that keeps "what is connected" visible.
+/**
+ * Topology rest-state contract.
+ *
+ * HISTORY — this file originally guarded #7672, which painted a connection-health base
+ * layer onto the nodes: a healthy-but-idle provider was drawn with a green border and a
+ * static dot so the map never "went blank" between requests.
+ *
+ * That base layer is DELIBERATELY REPLACED here by a calm-at-rest map: only a live
+ * in-flight request (or a real error) lights a node or a beam, and a healthy-but-quiet
+ * connection stays muted. The reasoning is signal economy at scale — with many providers,
+ * painting every healthy connection green makes the steady state a wall of green, and the
+ * two things an operator actually needs to spot (what is routing right now, what is
+ * failing) have to compete with it.
+ *
+ * The legibility concern that motivated #7672 (and #8409) is preserved by *structure*
+ * instead of by colour:
+ *   - a node exists ONLY for a provider with at least one enabled connection, so presence
+ *     in the map already means "configured and enabled" — and absence is meaningful;
+ *   - ring slots are stable and alphabetical, so a node never moves because of traffic.
+ *
+ * These tests therefore assert the CURRENT contract. They are not a relaxation of #7672:
+ * each assertion below pins a specific behaviour that must not silently regress.
+ */
 
-const read = (rel: string) =>
-  readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
+const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 
 const homePageClientSrc = read("../../src/app/(dashboard)/dashboard/HomePageClient.tsx");
 const providerTopologySrc = read("../../src/app/(dashboard)/home/ProviderTopology.tsx");
 const sectionSrc = read("../../src/app/(dashboard)/dashboard/HomeProviderTopologySection.tsx");
 
-test("HomePageClient derives per-provider health from connection testStatus counts", () => {
-  assert.match(homePageClientSrc, /healthByProvider/, "must build a per-provider health map");
+test("HomePageClient draws a node only for providers with an enabled connection", () => {
+  // `connected` + `errors` counts only enabled connections (isActive !== false), so a
+  // provider whose connections are all disabled must be skipped entirely. This is what
+  // keeps untested / disabled / removed providers from lingering as ghost nodes.
   assert.match(
     homePageClientSrc,
-    /stat\.connected > 0 \? "active" : stat\.errors > 0 \? "error" : "idle"/,
-    "healthy = has a working connection; error = only failing ones; else idle"
+    /const enabled = stat\.connected \+ stat\.errors;/,
+    "enabled-connection count must drive node inclusion"
   );
+  assert.match(homePageClientSrc, /if \(enabled <= 0\) continue;/, "no enabled connection → no node");
+  // Nodes must NOT be seeded from all-time call_logs aggregates, which have no time
+  // window and no connection check (the ghost-node source before this change).
+  assert.doesNotMatch(
+    homePageClientSrc,
+    /Object\.keys\(providerMetrics\)\.forEach\(\(provider\) => addProvider\(provider\)\)/,
+    "providerMetrics must not resurrect providers that no longer have a connection"
+  );
+});
+
+test("HomePageClient still resolves a per-provider health status for each node", () => {
+  // Health is no longer painted as a green rest colour, but the status is still computed
+  // and carried so the section/graph (and any future health affordance) can use it.
   assert.match(
     homePageClientSrc,
-    /status:\s*healthByProvider\.get\(canonicalProviderId\)\s*\?\?\s*"idle"/,
-    "each topology entry must carry the resolved health status"
+    /status:\s*stat\.connected > 0 \? "active" : "error"/,
+    "each topology entry must still carry a resolved health status"
   );
 });
 
@@ -36,20 +70,47 @@ test("HomeProviderTopologySection forwards the status field on each provider", (
   );
 });
 
-test("ProviderTopology renders a connection-health base layer under the traffic signals", () => {
-  // Traffic (live/recent/error) must still take precedence over the static health colour.
+test("ProviderTopology keeps the map calm at rest — only traffic or a real error lights a node", () => {
+  // Node state is derived purely from transient traffic: active (in-flight) beats a live
+  // error beats the most-recent call. Connection health must NOT be a fourth colour here.
   assert.match(
     providerTopologySrc,
-    /const healthy =\s*!active && !trafficError && !last && !healthError && p\.status === "active"/,
-    "healthy is only shown when there is no stronger traffic signal"
+    /const active = activeSet\.has\(pid\);/,
+    "active state comes from the live in-flight set"
   );
+  assert.doesNotMatch(
+    providerTopologySrc,
+    /p\.status === "active"/,
+    "connection health must not paint the node at rest (replaces the #7672 base layer)"
+  );
+  // The rest border falls through to the neutral token — not green — when idle.
   assert.match(
     providerTopologySrc,
-    /edgeStyle\(active, last, error, healthy\)/,
-    "the healthy state must reach the edge palette"
+    /borderColor: error \? RED : active \? color : "var\(--color-border\)"/,
+    "an idle node keeps the neutral border, even when its connection is healthy"
   );
-  // The node must render the health state (green border / static dot) — a non-pulsing dot
-  // distinguishes "connected" from "active".
-  assert.match(providerTopologySrc, /pulse=\{active \|\| error\}/);
-  assert.match(providerTopologySrc, /active \|\| error \|\| healthy/);
+  // A dot is rendered only for a live request or a real error.
+  assert.match(
+    providerTopologySrc,
+    /\{\(active \|\| error\) && \(/,
+    "no status dot for a healthy-but-idle provider"
+  );
+});
+
+test("ProviderTopology node position never depends on activity", () => {
+  // Stable alphabetical ring slots are what preserve legibility now that colour no longer
+  // encodes health: a provider must keep its slot whether or not it is mid-request, so the
+  // map cannot reshuffle ("jump") every time a call lands.
+  assert.match(
+    providerTopologySrc,
+    /a\.provider\.toLowerCase\(\)\.localeCompare\(b\.provider\.toLowerCase\(\)\)/,
+    "providers must be laid out in stable alphabetical order"
+  );
+  // Concentric rings with fixed per-ring capacity are what stop nodes from overlapping
+  // once a deployment has many providers.
+  assert.match(
+    providerTopologySrc,
+    /const RINGS: \[number, number, number\]\[\]/,
+    "layout must use capacity-bounded concentric rings, not a single ring"
+  );
 });
