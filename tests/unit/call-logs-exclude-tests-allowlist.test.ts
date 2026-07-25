@@ -100,7 +100,7 @@ test("excludeTests keeps only /v1 and /api/v1 inference rows, drops all backend/
   });
 
   const rows = await callLogs.getCallLogs({ excludeTests: true, limit: 50 });
-  const ids = rows.map((r: any) => r.id).sort();
+  const ids = rows.map((row) => row.id).sort();
 
   assert.deepEqual(
     ids,
