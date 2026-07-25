@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { BaseEdge, getBezierPath, type EdgeProps } from "@xyflow/react";
 
 /**
@@ -20,6 +21,34 @@ type KameEdgeData = {
   active?: boolean;
 };
 
+const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+
+/**
+ * The travelling orbs/sparks and the turbulence wobble are SMIL animations
+ * (`<animate>` / `<animateMotion>`), which a CSS `animation: none` cannot pause — so
+ * honouring `prefers-reduced-motion` has to happen here, by not rendering them at all.
+ * The beam's static layers (halo / plasma / core) still draw, so an active link stays
+ * just as visible; only the movement is dropped. The CSS-driven half of the effect is
+ * disabled by the matching @media block in globals.css.
+ *
+ * Starts `false` so server render and first paint agree (no hydration mismatch), then
+ * resolves on mount and follows later changes to the OS setting.
+ */
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia(REDUCED_MOTION_QUERY);
+    setReduced(query.matches);
+    const onChange = (event: MediaQueryListEvent) => setReduced(event.matches);
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
+
+  return reduced;
+}
+
 export function KameBeamEdge({
   id,
   sourceX,
@@ -41,6 +70,7 @@ export function KameBeamEdge({
   });
 
   const active = !!(data as KameEdgeData | undefined)?.active;
+  const reducedMotion = usePrefersReducedMotion();
 
   // Idle / last-used / error / healthy: flat stroke resolved by edgeStyle() upstream.
   if (!active) {
@@ -62,12 +92,14 @@ export function KameBeamEdge({
             seed="2"
             result="noise"
           >
-            <animate
-              attributeName="baseFrequency"
-              values="0.8;1.4;0.8"
-              dur="0.25s"
-              repeatCount="indefinite"
-            />
+            {!reducedMotion && (
+              <animate
+                attributeName="baseFrequency"
+                values="0.8;1.4;0.8"
+                dur="0.25s"
+                repeatCount="indefinite"
+              />
+            )}
           </feTurbulence>
           <feDisplacementMap
             in="SourceGraphic"
@@ -111,42 +143,44 @@ export function KameBeamEdge({
         className="topology-edge-kame"
       />
 
-      {/* Energy orbs */}
-      {Array.from({ length: KAME_PARTICLE_COUNT }, (_, i) => (
-        <circle
-          key={`${id}-p-${i}`}
-          r={i % 2 === 0 ? 4 : 2.5}
-          fill={i % 3 === 0 ? "#fde047" : i % 3 === 1 ? "#67e8f9" : "#fff"}
-          opacity={0.95}
-          style={{ filter: "drop-shadow(0 0 4px #22d3ee)" }}
-        >
-          <animateMotion
-            dur={`${0.4 + i * 0.08}s`}
-            repeatCount="indefinite"
-            path={edgePath}
-            begin={`${i * 0.09}s`}
-          />
-        </circle>
-      ))}
+      {/* Energy orbs — pure motion, so they are dropped entirely under reduced motion. */}
+      {!reducedMotion &&
+        Array.from({ length: KAME_PARTICLE_COUNT }, (_, i) => (
+          <circle
+            key={`${id}-p-${i}`}
+            r={i % 2 === 0 ? 4 : 2.5}
+            fill={i % 3 === 0 ? "#fde047" : i % 3 === 1 ? "#67e8f9" : "#fff"}
+            opacity={0.95}
+            style={{ filter: "drop-shadow(0 0 4px #22d3ee)" }}
+          >
+            <animateMotion
+              dur={`${0.4 + i * 0.08}s`}
+              repeatCount="indefinite"
+              path={edgePath}
+              begin={`${i * 0.09}s`}
+            />
+          </circle>
+        ))}
 
-      {/* Electric sparks (short-lived blink along path) */}
-      {Array.from({ length: SPARK_COUNT }, (_, i) => (
-        <circle key={`${id}-s-${i}`} r={1.8} fill="#e0f2fe" opacity={0}>
-          <animate
-            attributeName="opacity"
-            values="0;1;0;0;1;0"
-            dur={`${0.35 + (i % 3) * 0.1}s`}
-            begin={`${i * 0.07}s`}
-            repeatCount="indefinite"
-          />
-          <animateMotion
-            dur={`${0.28 + i * 0.05}s`}
-            repeatCount="indefinite"
-            path={edgePath}
-            begin={`${i * 0.11}s`}
-          />
-        </circle>
-      ))}
+      {/* Electric sparks (short-lived blink along path) — also motion-only. */}
+      {!reducedMotion &&
+        Array.from({ length: SPARK_COUNT }, (_, i) => (
+          <circle key={`${id}-s-${i}`} r={1.8} fill="#e0f2fe" opacity={0}>
+            <animate
+              attributeName="opacity"
+              values="0;1;0;0;1;0"
+              dur={`${0.35 + (i % 3) * 0.1}s`}
+              begin={`${i * 0.07}s`}
+              repeatCount="indefinite"
+            />
+            <animateMotion
+              dur={`${0.28 + i * 0.05}s`}
+              repeatCount="indefinite"
+              path={edgePath}
+              begin={`${i * 0.11}s`}
+            />
+          </circle>
+        ))}
     </g>
   );
 }

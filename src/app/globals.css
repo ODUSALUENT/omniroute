@@ -513,6 +513,35 @@ button .material-symbols-outlined,
     topology-edge-flicker 0.22s steps(3) infinite;
 }
 
+/* Accessibility: users who ask the OS for reduced motion must not get the pulsing core,
+ * the shaking logo, or the marching/flickering beam. The states themselves stay legible —
+ * the router core keeps its lit border, the beam keeps its colour and stroke — only the
+ * MOTION stops. The beam's SVG orbs/sparks are SMIL (<animate>/<animateMotion>), which
+ * CSS cannot pause, so KameBeamEdge skips rendering those particles entirely under this
+ * query (see PARTICLES_ENABLED there); this block covers the CSS-driven half. */
+@media (prefers-reduced-motion: reduce) {
+  .topology-router-core,
+  .topology-router-icon,
+  .topology-edge-kame,
+  .topology-edge-halo,
+  .topology-edge-plasma {
+    animation: none !important;
+  }
+  /* Without the marching dash these read as solid strands rather than frozen dashes. */
+  .topology-edge-kame,
+  .topology-edge-plasma {
+    stroke-dasharray: none !important;
+  }
+  /* The pulse animated transform/box-shadow; keep a static lit state so "active" is
+   * still obvious at a glance. */
+  .topology-router-core {
+    transform: none !important;
+    box-shadow:
+      0 0 8px #fde047,
+      0 0 16px color-mix(in srgb, var(--color-primary) 60%, transparent) !important;
+  }
+}
+
 /* macOS Vibrancy/Blur Effect */
 .bg-vibrancy {
   backdrop-filter: blur(20px);
